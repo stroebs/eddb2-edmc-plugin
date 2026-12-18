@@ -1,0 +1,10 @@
+[tool.ruff]
+line-length = 160
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I"]
+ignore = ["UP006", "UP007", "UP035", "UP037", "UP045"]  # typing.Dict, Optional and quoted annotations: kept as written
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
