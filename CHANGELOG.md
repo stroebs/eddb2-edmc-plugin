@@ -3,6 +3,20 @@
 Each release's notes. The release workflow publishes the section for the
 version in `eddb2/load.py` as the GitHub release notes.
 
+## 1.3.0 - 2026-12-19
+
+- eddb2 can show whether EDMC is connected: the plugin stays connected to the
+  site while EDMC runs.
+- Copy to the computer you play on: turn it on on your eddb2 account page, and
+  the site's copy buttons put system and station names in the clipboard where
+  EDMC runs instead of the browser's. The plugin's settings can refuse it.
+- The plugin checks everything it copies, flight plan stops included: only
+  what looks like a system or station name, from a site using https. It never
+  reads the clipboard.
+- When eddb2 stops supporting a version, the plugin stops working and says so in
+  EDMC's main window, with a link to the latest release.
+- The settings page shows the plugin's version and whether it's connected.
+
 ## 1.2.0 - 2026-12-19
 
 - Each feature has its own setting in **File > Settings > eddb2**: your

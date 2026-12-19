@@ -11,13 +11,17 @@ and, if you turn it on, you can find your own messages in the EDDN log.
 1. Download `eddb2-edmc-plugin-<version>.zip` from the
    [latest release](https://github.com/stroebs/eddb2-edmc-plugin/releases/latest).
 2. In EDMC, open **File > Settings > Plugins > Open** and unzip the file there,
-   so there's an `eddb2` folder with `load.py` in it. Replace any older `eddb2`
-   folder.
-3. Restart EDMC.
+   so there's an `eddb2` folder with `load.py` right inside it. Replace any
+   older `eddb2` folder. (Windows' *Extract All* makes a folder named after the
+   zip around it: move the `eddb2` folder out of that, or EDMC won't load it.)
+3. Restart EDMC. The plugin's settings page shows which version is running.
 4. Create an API key on your [eddb2 account page](https://eddb2.io/account) and
    paste it into **File > Settings > eddb2**.
 
-To update, do the same with the new release. Your account page shows which
+To update, do the same with the new release. If eddb2 no longer supports the
+version you have, the plugin stops sending, connecting and copying, and says so
+in EDMC's main window: click the message to get the latest release. To find out,
+it asks the site when EDMC starts and each time it connects. Your account page shows which
 version each commander last used.
 
 ## What it sends
@@ -42,7 +46,10 @@ turn that on. The plugin makes a random ID for each commander and sends that
 instead; you can give the commander a label on your account page. The reports
 still belong to your eddb2 account, because they're sent with your API key.
 
-Nothing is sent while you play the beta, or without an API key. Everything the
+While EDMC runs, the plugin also stays connected to eddb2, so the site can show
+you whether EDMC is connected.
+
+No game data is sent while you play the beta, or without an API key. Everything the
 plugin does is written to EDMC's log, as lines starting `eddb2`.
 
 ## Settings
@@ -63,9 +70,18 @@ In **File > Settings > eddb2**:
   copies the next stop's system to the clipboard as you reach each stop,
   ready to paste into the galaxy map. It needs your location. Untick it to
   turn that off.
-
+- **Let eddb2's copy buttons copy to this computer:** for browsing eddb2 on
+  another device than you play on. Once you turn on "Copy to the clipboard of
+  the computer EDMC runs on" on your account page, a system or station name you
+  copy there goes to this computer's clipboard. Untick it to refuse them.
 - **Commander ID:** the random ID sent instead of the name. If you use EDMC on
   another computer too, copy it there, so eddb2 sees one commander.
+
+The clipboard only goes one way: the plugin writes to it and never reads it.
+Whatever the site sends, the plugin only copies what looks like a system or
+station name: one line of at most 100 letters, digits and plain punctuation, no
+shell, spreadsheet or web address characters, over https only, and at most 10
+copies in 10 seconds.
 
 ## Development
 

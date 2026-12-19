@@ -16,6 +16,12 @@ Each feature has its own setting (File > Settings > eddb2):
 - While you fly a flight plan (on by default): the next stop's system is
   copied to the clipboard each time you reach a stop, ready to paste into the
   galaxy map (the browser can't while the game has focus). Needs your location.
+- Copy buttons (on by default, but only used once you turn it on in your eddb2
+  account): a system or station name you copy on eddb2, on any device, goes to
+  this computer's clipboard.
+
+While EDMC runs the plugin stays connected to eddb2, which shows you there
+whether EDMC is connected.
 
 Your commander's name isn't sent unless you turn that on: the plugin makes a
 random ID for each commander and sends that instead, and leaves out what you
@@ -31,21 +37,27 @@ import functools
 import json
 import logging
 import queue
+import random
 import re
 import secrets
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import ttk
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import myNotebook as nb  # type: ignore  # provided by EDMC
 import requests
 from config import appname, config  # type: ignore  # provided by EDMC
 
 PLUGIN_NAME = "eddb2"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 DEFAULT_URL = "https://eddb2.io"
+RELEASES = "https://github.com/stroebs/eddb2-edmc-plugin/releases/latest"
+OUTDATED = f"plugin {VERSION} no longer works:\nclick here to update"  # in EDMC's window
+CHECK_AGAIN = 3600  # seconds between asking whether an unsupported version is supported after all
 EVENTS = {"Location", "FSDJump", "CarrierJump", "Docked", "Undocked"}
 WHOLE = {"Loadout"}  # sent as the game wrote them
 # The events EDMC also sends to EDDN: only when and where, so eddb2 can tell
@@ -59,6 +71,17 @@ FIELDS = ("event", "timestamp", "StarSystem", "SystemAddress", "Docked", "Statio
 MARK_FIELDS = ("event", "timestamp", "StarSystem", "SystemName", "System", "SystemAddress", "MarketID")
 
 SHIP_NAMES = ("ShipName", "ShipIdent")  # free text, so only sent along with the commander's name
+
+# The connection to eddb2 (see Plugin.link). The site sends something every 15 s.
+LINK_QUIET = 45  # seconds without hearing anything before connecting again
+LINE_MAX = 4096  # the longest line taken from it, in bytes
+
+# The clipboard is written, never read: nothing in it is ever sent anywhere.
+# What goes in comes from the site, so it's checked here too, as if the site
+# couldn't be trusted: see copyable().
+COPY_MAX = 100  # characters; the longest station name is 72
+COPY_PUNCTUATION = set(" '\u2019().,+*/#:[]!?-")
+COPY_RATE = (10, 10.0)  # at most this many copies from the site in this many seconds
 
 logger = logging.getLogger(f"{appname}.{PLUGIN_NAME}")
 
@@ -88,16 +111,47 @@ def guarded(default: Any = None) -> Callable[[Callable[..., Any]], Callable[...,
     return wrap
 
 
+def copyable(text: Any) -> bool:
+    """Whether text may go in the clipboard: only what a system or station
+    name looks like. One line, so pasting it never runs anything by itself,
+    and nothing with a meaning to a shell, a spreadsheet or a browser (\\ & ; |
+    < > $ ` % = " @, a leading + or -, web addresses). A few stations have such
+    names; those aren't copied."""
+    return (
+        isinstance(text, str)
+        and 0 < len(text) <= COPY_MAX
+        and text == text.strip()
+        and all(c.isalpha() or c in "0123456789" or c in COPY_PUNCTUATION for c in text)
+        and text[0] not in "+-"
+        and "//" not in text
+        and not re.search(r"\bwww\.", text, re.IGNORECASE)
+    )
+
+
+def trusted(url: str) -> bool:
+    """Whether what comes from this site may go in the clipboard: not over
+    plain http, where anyone on the way could change it (this computer aside)."""
+    u = urlsplit(url)
+    return u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1"))
+
+
 class Plugin:
     def __init__(self) -> None:
         self.queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
         self.thread: Optional[threading.Thread] = None
+        self.link_thread: Optional[threading.Thread] = None
+        self.link_changed = threading.Event()  # the settings were saved, or EDMC is closing
+        self.link_state = "not connected"  # for the settings page
+        self.outdated = False  # the site no longer supports this version: do nothing
+        self.stopping = False
         self.status: Optional[tk.Label] = None
         self.sent_position = False
         self.sent_ship = False
+        self.copied_at: List[float] = []  # when the last copies from the site came
         self.key_var: Optional[tk.StringVar] = None
         self.url_var: Optional[tk.StringVar] = None
         self.copy_var: Optional[tk.IntVar] = None
+        self.clip_var: Optional[tk.IntVar] = None
         self.feature_vars: Dict[str, tk.IntVar] = {}
         self.id_var: Optional[tk.StringVar] = None
         self.id_cmdr = ""  # the commander the settings page shows the ID of
@@ -118,6 +172,10 @@ class Plugin:
     @property
     def copy_next(self) -> bool:
         return not config.get_int("eddb2_nocopy")
+
+    @property
+    def take_copies(self) -> bool:
+        return not config.get_int("eddb2_noclip")
 
     # The features, each with its own setting. The ones on by default are
     # stored as "turned off" (a missing setting reads as 0).
@@ -168,8 +226,9 @@ class Plugin:
             out["cmdr"] = cmdr
         return out
 
-    def follow_plan(self, answer: Dict[str, Any]) -> None:
-        """Copy the flight plan's next system to the clipboard when it changes."""
+    def follow_plan(self, answer: Dict[str, Any], secure: bool = True) -> None:
+        """Copy the flight plan's next system to the clipboard when it changes.
+        secure: whether the answer came from where trusted() allows."""
         nxt = answer.get("next")
         if not isinstance(nxt, dict):
             self.last_next = None
@@ -188,6 +247,10 @@ class Plugin:
         if not self.copy_next:
             self.set_status(f"next: {where}")
             return
+        if not (secure and copyable(system)):
+            logger.warning("eddb2: flight plan: didn't copy the next system: not a name, or the site isn't using https")
+            self.set_status("next: see the flight plan on the site")
+            return
 
         def copy() -> None:
             if self.status is None:
@@ -201,10 +264,172 @@ class Plugin:
                 logger.exception("eddb2: couldn't copy to the clipboard")
         self.ui.put(copy)
 
-    def set_status(self, text: str) -> None:
+    # -------------------------------------------- whether this version may run
+
+    def set_outdated(self, outdated: bool) -> None:
+        if outdated == self.outdated:
+            return
+        self.outdated = outdated
+        if outdated:
+            logger.warning("eddb2: %s no longer supports plugin %s, so it does nothing until you update it: %s", self.url, VERSION, RELEASES)
+            self.link_state = "none, this version no longer works"
+        else:
+            logger.info("eddb2: %s supports plugin %s", self.url, VERSION)
+            self.sent_position = self.sent_ship = False  # what happened meanwhile wasn't sent
+        self.set_status("ready" if self.key else "no API key")  # or that it's outdated
+
+    def check_version(self) -> bool:
+        """Asks the site whether this version is supported. Without an answer
+        it stays as it was: the site refuses unsupported versions anyway."""
+        try:
+            r = requests.get(f"{self.url}/api/v1/edmc/plugin/check", headers={"User-Agent": f"eddb2-edmc/{VERSION}"}, timeout=10)
+            if r.status_code == 200:
+                answer = r.json()
+                if isinstance(answer, dict) and isinstance(answer.get("supported"), bool):
+                    self.set_outdated(not answer["supported"])
+            elif r.status_code == 404:  # a site that doesn't check versions
+                self.set_outdated(False)
+        except (requests.RequestException, ValueError) as e:
+            logger.info("eddb2: couldn't ask %s whether this version is supported: %s", self.url, e)
+        return not self.outdated
+
+    # ------------------------------------------------- the connection to eddb2
+
+    def link(self) -> None:
+        """Runs in its own thread: stays connected to eddb2, so the site can
+        show that EDMC is, and takes what the user copies there."""
+        failures = 0
+        while not self.stopping:
+            self.link_changed.clear()
+            if not self.check_version():
+                self.link_changed.wait(CHECK_AGAIN)
+                continue
+            if not self.key:
+                self.link_state = "no API key"
+                self.link_changed.wait()
+                continue
+            began = time.monotonic()
+            try:
+                try:
+                    wait = self.link_once()
+                finally:
+                    if self.link_state == "connected":
+                        self.link_state = "not connected"
+            except requests.RequestException as e:
+                logger.info("eddb2: the connection to %s was lost: %s", self.url, e)
+                self.link_state = "can't reach the site, trying again"
+                wait = None
+            except Exception:
+                logger.exception("eddb2: the connection failed")
+                wait = None
+            if time.monotonic() - began > 60:
+                failures = 0  # it had worked
+            if wait is None:
+                failures += 1
+                wait = min(5 * 2 ** (failures - 1), 300)
+            # Not all plugins at the same moment after the site restarts.
+            self.link_changed.wait(wait * random.uniform(1, 1.5))
+
+    def link_once(self) -> Optional[float]:
+        """One connection, until it ends. Returns how long to wait before the
+        next one, or None if it failed."""
+        key, url = self.key, self.url
+        with requests.Session() as session:
+            session.headers.update({"User-Agent": f"eddb2-edmc/{VERSION}", "Authorization": f"Bearer {key}"})
+            with session.get(
+                f"{url}/api/v1/edmc/live",
+                # Uncompressed, so nothing on the way holds events back to compress them.
+                headers={"Accept": "text/event-stream", "Accept-Encoding": "identity",
+                         "X-Eddb2-Clipboard": "1" if self.take_copies and trusted(url) else "0"},
+                stream=True, allow_redirects=False, timeout=(15, LINK_QUIET),
+            ) as r:
+                if r.status_code == 401:
+                    logger.warning("eddb2: not connected: the API key was not accepted (401)")
+                    self.link_state = "the API key was not accepted"
+                    return 600
+                if r.status_code == 426:
+                    self.set_outdated(True)
+                    return 60
+                if r.status_code == 404:
+                    logger.info("eddb2: %s doesn't have live connections", url)
+                    self.link_state = "this site doesn't support it yet"
+                    return 1800
+                if r.status_code != 200:
+                    logger.info("eddb2: not connected: the site answered %d", r.status_code)
+                    self.link_state = f"the site answered {r.status_code}, trying again"
+                    return None
+                logger.info("eddb2: connected to %s", url)
+                self.link_state = "connected"
+                self.set_status("connected", only_if=("ready",))
+                for event, data in sse(r):
+                    # Checked with every event, so within 15 s of a change.
+                    if self.stopping or self.link_changed.is_set():
+                        return 0
+                    if event == "copy":
+                        self.copy_from_site(session, url, data)
+        return 1  # the site ended it: a restart, or the hour is up
+
+    def copy_from_site(self, session: requests.Session, url: str, data: str) -> None:
+        """Puts what the user copied on the site in the clipboard, and says whether it worked."""
+        try:
+            msg = json.loads(data)
+            copy_id, text = msg["id"], msg["text"]
+            if not re.fullmatch(r"[0-9a-f-]{1,36}", copy_id):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            logger.warning("eddb2: couldn't read a copy from the site")
+            return
+        ok = False
+        now = time.monotonic()
+        most, seconds = COPY_RATE
+        self.copied_at = [t for t in self.copied_at if now - t < seconds]
+        # What was refused isn't logged: it could be anything.
+        if self.outdated:
+            logger.info("eddb2: refused a copy from the site: this version is no longer supported")
+        elif not self.take_copies:
+            logger.info("eddb2: refused a copy from the site: turned off in the settings")
+        elif not trusted(url):
+            logger.warning("eddb2: refused a copy from the site: it isn't using https")
+        elif not copyable(text):
+            logger.warning("eddb2: refused a copy from the site: it doesn't look like a system or station name")
+        elif len(self.copied_at) >= most:
+            logger.warning("eddb2: refused a copy from the site: more than %d in %d seconds", most, seconds)
+        else:
+            self.copied_at.append(now)
+            ok = self.copy_and_wait(text)
+        try:
+            session.post(f"{url}/api/v1/edmc/copied", json={"id": copy_id, "ok": ok}, timeout=5)
+        except requests.RequestException as e:
+            logger.info("eddb2: couldn't tell the site about the copy: %s", e)
+
+    def copy_and_wait(self, text: str) -> bool:
+        """Has EDMC's window thread copy text; whether it did, within 3 seconds."""
+        done = threading.Event()
+        late = threading.Event()
+
+        def copy() -> None:
+            # Too late: the site has given up and copied it in the browser.
+            if self.status is None or late.is_set():
+                return
+            self.status.clipboard_clear()
+            self.status.clipboard_append(text)
+            self.status.config(text=f"copied: {text}")
+            logger.info("eddb2: copied from the site: %s", text)
+            done.set()
+        self.ui.put(copy)
+        if done.wait(3):
+            return True
+        late.set()
+        return False
+
+    def set_status(self, text: str, only_if: Tuple[str, ...] = ()) -> None:
         def show() -> None:
-            if self.status is not None:
-                self.status.config(text=text)
+            if self.status is None:
+                return
+            if self.outdated:  # nothing else matters
+                self.status.config(text=OUTDATED, cursor="hand2", justify=tk.LEFT)
+            elif not only_if or self.status.cget("text") in only_if:
+                self.status.config(text=text, cursor="")
         self.ui.put(show)
 
     def poll_ui(self) -> None:
@@ -236,6 +461,8 @@ class Plugin:
                 if nxt is None:
                     return
                 pending.setdefault(nxt["cmdr"], []).append(nxt["event"])
+            if self.outdated:
+                pending.clear()
             for cmdr, events in list(pending.items()):
                 if not self.key:
                     logger.info("eddb2: no API key set, dropping %d event(s) for %s", len(events), cmdr)
@@ -254,7 +481,7 @@ class Plugin:
                         # X-Eddb2-EDDN: whether to find this commander's EDDN
                         # messages; eddb2 uses jumps and dockings for that too,
                         # so it needs telling when it's off.
-                        headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next else "0",
+                        headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next and trusted(self.url) else "0",
                                  "X-Eddb2-EDDN": "1" if self.track_eddn else "0"},
                         json={**self.identity(cmdr), "events": events[-500:]},
                         timeout=15,
@@ -263,6 +490,11 @@ class Plugin:
                         logger.warning("eddb2: the API key was not accepted (401); set a current key in File > Settings > eddb2")
                         self.set_status("API key not accepted")
                         pending.pop(cmdr)
+                    elif r.status_code == 426:
+                        self.set_outdated(True)
+                        self.link_changed.set()  # disconnect
+                        pending.clear()
+                        break
                     elif r.ok:
                         logger.info("eddb2: sent, %s", r.text[:200])
                         last = events[-1]
@@ -271,7 +503,8 @@ class Plugin:
                         self.set_status(f"sent{': ' + where if where else ''}")
                         pending.pop(cmdr)
                         try:
-                            self.follow_plan(r.json())
+                            # Every address on the way, if the site redirected.
+                            self.follow_plan(r.json(), all(trusted(x.url) for x in [*r.history, r]))
                         except ValueError:
                             pass
                     else:
@@ -292,6 +525,28 @@ class Plugin:
                 pending.clear()
 
 
+def sse(r: requests.Response) -> Iterator[Tuple[str, str]]:
+    """The events of a server-sent event stream, as (event, data)."""
+    event, data = "message", ""
+    raw = bytearray()
+    for byte in r.iter_content(1):  # bigger chunks would wait to fill up
+        if byte != b"\n":
+            raw += byte
+            if len(raw) > LINE_MAX:
+                raise requests.RequestException("a line from the site was too long")
+            continue
+        line = raw.decode("utf-8", "replace").rstrip("\r")
+        raw.clear()
+        if not line:
+            if data:
+                yield event, data
+            event, data = "message", ""
+        elif line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data = line[5:].strip()  # the site sends one per event
+
+
 plugin = Plugin()
 
 
@@ -301,12 +556,22 @@ def plugin_start3(plugin_dir: str) -> str:
                 "set" if plugin.key else "not set", features())
     plugin.thread = threading.Thread(target=plugin.worker, name="eddb2 worker", daemon=True)
     plugin.thread.start()
+    plugin.link_thread = threading.Thread(target=plugin.link, name="eddb2 link", daemon=True)
+    plugin.link_thread.start()
     return PLUGIN_NAME
 
 
 @guarded()
 def plugin_stop() -> None:
+    plugin.stopping = True
+    plugin.link_changed.set()
     plugin.queue.put(None)
+
+
+def open_update(_event: Any = None) -> None:
+    # Always the plugin's own page, not one the site names.
+    if plugin.outdated:
+        webbrowser.open(RELEASES)
 
 
 @guarded()
@@ -315,6 +580,7 @@ def plugin_app(parent: tk.Frame) -> tk.Frame:
     tk.Label(frame, text="eddb2:").grid(row=0, column=0, sticky=tk.W)
     plugin.status = tk.Label(frame, text="ready" if plugin.key else "no API key", anchor=tk.W)
     plugin.status.grid(row=0, column=1, sticky=tk.W)
+    plugin.status.bind("<Button-1>", open_update)
     plugin.status.after(200, plugin.poll_ui)
     return frame
 
@@ -345,7 +611,9 @@ def build_prefs(parent: Any, cmdr: str = "") -> Any:
     frame.columnconfigure(1, weight=1)
     plugin.key_var = tk.StringVar(value=plugin.key)
     plugin.url_var = tk.StringVar(value=plugin.url)
-    label(frame, text="Links your commander to your eddb2 account. Choose below what it sends.").grid(
+    label(frame, text=(f"eddb2 plugin {VERSION} no longer works with this site. Update it from\n{RELEASES}\n" if plugin.outdated else
+                       f"eddb2 plugin {VERSION}. Connection: {plugin.link_state}.\n") +
+                           "Links your commander to your eddb2 account. Choose below what it sends.", justify=tk.LEFT).grid(
         row=1, column=0, columnspan=2, padx=10, pady=(10, 4), sticky=tk.W)
     label(frame, text="API key").grid(row=2, column=0, padx=10, sticky=tk.W)
     entry(frame, textvariable=plugin.key_var, show="*").grid(row=2, column=1, padx=10, pady=2, sticky=tk.EW)
@@ -375,6 +643,12 @@ def build_prefs(parent: Any, cmdr: str = "") -> Any:
         variable=plugin.copy_var,
     ).grid(row=row, column=0, columnspan=2, padx=10, pady=2, sticky=tk.W)
     row += 1
+    plugin.clip_var = tk.IntVar(value=1 if plugin.take_copies else 0)
+    check(
+        frame, text="Let eddb2's copy buttons copy to this computer (once you turn that on in your eddb2 account)",
+        variable=plugin.clip_var,
+    ).grid(row=row, column=0, columnspan=2, padx=10, pady=2, sticky=tk.W)
+    row += 1
     plugin.id_var, plugin.id_cmdr = None, cmdr or ""
     if cmdr:
         plugin.ensure_id(cmdr)
@@ -391,7 +665,8 @@ def features() -> str:
     """The features turned on, for EDMC's log."""
     on = [name for name, v in (("commander's name", plugin.share_name),
                                ("location", plugin.send_position), ("ship", plugin.send_ship), ("route", plugin.send_route),
-                               ("EDDN messages", plugin.track_eddn), ("copy next stop", plugin.copy_next)) if v]
+                               ("EDDN messages", plugin.track_eddn), ("copy next stop", plugin.copy_next),
+                               ("copies from the site", plugin.take_copies)) if v]
     return ", ".join(on) or "none"
 
 
@@ -403,6 +678,8 @@ def prefs_changed(cmdr: str, is_beta: bool) -> None:
         config.set("eddb2_url", plugin.url_var.get().strip())
     if plugin.copy_var is not None:
         config.set("eddb2_nocopy", 0 if plugin.copy_var.get() else 1)
+    if plugin.clip_var is not None:
+        config.set("eddb2_noclip", 0 if plugin.clip_var.get() else 1)
     fv = plugin.feature_vars
     for name, key in (("position", "eddb2_noposition"), ("ship", "eddb2_noship"), ("route", "eddb2_noroute")):
         if name in fv:
@@ -420,6 +697,7 @@ def prefs_changed(cmdr: str, is_beta: bool) -> None:
         config.set("eddb2_eddn_tracking", 1 if fv["eddn"].get() else 0)
     logger.info("eddb2: settings saved; site %s, API key %s; sending: %s", plugin.url, "set" if plugin.key else "not set", features())
     plugin.set_status("ready" if plugin.key else "no API key")
+    plugin.link_changed.set()  # connect again with these settings
     plugin.sent_position = False
     plugin.sent_ship = False
 
@@ -447,7 +725,7 @@ def nav_route(entry: Dict[str, Any], state: Dict[str, Any]) -> Dict[str, Any]:
 
 @guarded()
 def journal_entry(cmdr: str, is_beta: bool, system: str, station: str, entry: Dict[str, Any], state: Dict[str, Any]) -> None:
-    if is_beta or not cmdr:
+    if is_beta or not cmdr or plugin.outdated:
         return
     plugin.ensure_id(cmdr)
     ev = entry.get("event")

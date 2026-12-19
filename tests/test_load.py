@@ -173,7 +173,7 @@ def test_saving_settings(load, config):
     load.prefs_changed("Cmdr", False)
     p = load.plugin
     assert (p.send_position, p.send_ship, p.send_route, p.track_eddn, p.copy_next) == (False, True, False, True, False)
-    assert load.features() == "ship, EDDN messages"
+    assert load.features() == "ship, EDDN messages, copies from the site"
 
 
 def test_worker_tells_eddb2_whether_to_find_eddn_messages(load, config, monkeypatch):
