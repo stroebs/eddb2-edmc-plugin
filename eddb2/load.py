@@ -321,7 +321,7 @@ def build_prefs(parent: Any) -> Any:
         ("position", plugin.send_position, "Send my location (system, and station while docked), for the trade tools and flight plans"),
         ("ship", plugin.send_ship, "Send my ship's outfit (Loadout), for cargo, jump range and landing pad"),
         ("route", plugin.send_route, "Send the route I plot in the galaxy map (the systems only), for flight plans"),
-        ("eddn", plugin.track_eddn, "Find my EDDN messages: let eddb2 match when and where EDMC sent to EDDN (event, time, system, market)"),
+        ("eddn", plugin.track_eddn, "[DEBUG ONLY] Find my EDDN messages: let eddb2 match when and where EDMC sent to EDDN (event, time, system, market)"),
     ):
         plugin.feature_vars[name] = tk.IntVar(value=1 if on else 0)
         check(frame, text=text, variable=plugin.feature_vars[name]).grid(
