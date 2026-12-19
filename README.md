@@ -37,6 +37,11 @@ setting; all but the last are on unless you turn them off:
   its EDDN log, because EDDN doesn't say who sent what. **Off unless you turn
   it on.**
 
+**Your commander's name isn't sent**, nor what you named your ship, unless you
+turn that on. The plugin makes a random ID for each commander and sends that
+instead; you can give the commander a label on your account page. The reports
+still belong to your eddb2 account, because they're sent with your API key.
+
 Nothing is sent while you play the beta, or without an API key. Everything the
 plugin does is written to EDMC's log, as lines starting `eddb2`.
 
@@ -46,6 +51,7 @@ In **File > Settings > eddb2**:
 
 - **API key:** from your eddb2 account page.
 - **Site:** `https://eddb2.io` unless you run your own copy of eddb2.
+- **Send my commander's name and my ships' names:** off by default.
 - **Send my location**, **Send my ship's outfit**, **Send the route I plot**:
   on by default; untick any of them to stop sending it.
 - **Find my EDDN messages:** off by default. Tick it to send when and where
@@ -57,6 +63,17 @@ In **File > Settings > eddb2**:
   copies the next stop's system to the clipboard as you reach each stop,
   ready to paste into the galaxy map. It needs your location. Untick it to
   turn that off.
+
+- **Commander ID:** the random ID sent instead of the name. If you use EDMC on
+  another computer too, copy it there, so eddb2 sees one commander.
+
+### Updating from 1.1.1 or earlier
+
+Those versions sent your commander's name. After updating, the plugin asks in
+EDMC's main window whether to keep the ships and history eddb2 has under it,
+and sends nothing until you answer. **Keep them** sends the name one last time,
+so eddb2 can replace it with the random ID. **Start fresh** never sends it;
+unlink the old commander on your account page to delete what's there.
 
 ## Development
 
