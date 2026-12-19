@@ -1,19 +1,25 @@
 """
 eddb2 plugin for EDMC (Elite Dangerous Market Connector).
 
-Reports where your commander is (system, and station while docked) and the
-ship they fly to your eddb2 account, so the trade tools can start from your
-position with your ship's cargo and jump range. Only these journal events are
-sent: Location, FSDJump, CarrierJump, Docked, Undocked, Loadout (your
-ship's outfit) and NavRoute (the systems of the route you plot), and for the events EDMC also sends to EDDN (scans, market,
-outfitting and shipyard visits, docking permission, ...) just the event's
-name, time, system and market. eddb2 uses those to find your own messages in
-its EDDN log. None of it is shared publicly: it stays with your eddb2 account.
+Each feature has its own setting (File > Settings > eddb2):
 
-While you fly a flight plan from the site, the plugin copies the next stop's
-system to the clipboard each time you reach a stop, ready to paste into the
-galaxy map (the browser can't while the game has focus). That can be turned
-off in its settings.
+- Your location (on by default): the system, and station while docked
+  (Location, FSDJump, CarrierJump, Docked, Undocked), so the trade tools start
+  from where you are and flight plans follow you.
+- Your ship (on by default): the Loadout event, for cargo, jump range and pad.
+- Your plotted route (on by default): the systems of NavRoute only.
+- Your EDDN messages (off by default): for the events EDMC also sends to EDDN
+  (scans, market, outfitting and shipyard visits, docking permission, ...)
+  just the event's name, time, system and market, which eddb2 uses, with your
+  jumps and dockings, to find your own messages in its EDDN log. When it's off,
+  eddb2 is told not to match anything.
+- While you fly a flight plan (on by default): the next stop's system is
+  copied to the clipboard each time you reach a stop, ready to paste into the
+  galaxy map (the browser can't while the game has focus). Needs your location.
+
+Your commander's name isn't sent unless you turn that on: the plugin makes a
+random ID for each commander and sends that instead, and leaves out what you
+named your ship. None of it is shared publicly: it stays with your eddb2 account.
 
 Everything the plugin does is written to EDMC's log, as lines starting "eddb2".
 
@@ -22,8 +28,11 @@ restart EDMC, and paste the API key from your eddb2 account page into
 File > Settings > eddb2.
 """
 import functools
+import json
 import logging
 import queue
+import re
+import secrets
 import threading
 import time
 import tkinter as tk
@@ -35,7 +44,7 @@ import requests
 from config import appname, config  # type: ignore  # provided by EDMC
 
 PLUGIN_NAME = "eddb2"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 DEFAULT_URL = "https://eddb2.io"
 EVENTS = {"Location", "FSDJump", "CarrierJump", "Docked", "Undocked"}
 WHOLE = {"Loadout"}  # sent as the game wrote them
@@ -48,6 +57,8 @@ MARKS = {
 }
 FIELDS = ("event", "timestamp", "StarSystem", "SystemAddress", "Docked", "StationName", "MarketID")
 MARK_FIELDS = ("event", "timestamp", "StarSystem", "SystemName", "System", "SystemAddress", "MarketID")
+
+SHIP_NAMES = ("ShipName", "ShipIdent")  # free text, so only sent along with the commander's name
 
 logger = logging.getLogger(f"{appname}.{PLUGIN_NAME}")
 
@@ -87,6 +98,9 @@ class Plugin:
         self.key_var: Optional[tk.StringVar] = None
         self.url_var: Optional[tk.StringVar] = None
         self.copy_var: Optional[tk.IntVar] = None
+        self.feature_vars: Dict[str, tk.IntVar] = {}
+        self.id_var: Optional[tk.StringVar] = None
+        self.id_cmdr = ""  # the commander the settings page shows the ID of
         self.last_next: Optional[tuple] = None  # the flight plan's next stop, as last copied
         # Work for EDMC's window, from the worker thread: Tk may only be used
         # from the thread running its main loop, so that thread takes these
@@ -104,6 +118,55 @@ class Plugin:
     @property
     def copy_next(self) -> bool:
         return not config.get_int("eddb2_nocopy")
+
+    # The features, each with its own setting. The ones on by default are
+    # stored as "turned off" (a missing setting reads as 0).
+    @property
+    def send_position(self) -> bool:
+        return not config.get_int("eddb2_noposition")
+
+    @property
+    def send_ship(self) -> bool:
+        return not config.get_int("eddb2_noship")
+
+    @property
+    def send_route(self) -> bool:
+        return not config.get_int("eddb2_noroute")
+
+    @property
+    def track_eddn(self) -> bool:
+        """Off unless turned on: reporting when and where EDMC sent to EDDN."""
+        return bool(config.get_int("eddb2_eddn_tracking"))
+
+    @property
+    def share_name(self) -> bool:
+        """Off unless turned on: sending the commander's name and their ships' names."""
+        return bool(config.get_int("eddb2_share_name"))
+
+    # The random ID sent for each commander instead of the name, kept in EDMC's
+    # settings as {name: 16 hex digits}. Settings are only written from EDMC's
+    # window thread.
+    @property
+    def cmdr_ids(self) -> Dict[str, str]:
+        try:
+            v = json.loads(config.get_str("eddb2_cmdr_ids") or "{}")
+        except ValueError:
+            v = {}
+        return v if isinstance(v, dict) else {}
+
+    def set_id(self, cmdr: str, cmdr_id: str) -> None:
+        config.set("eddb2_cmdr_ids", json.dumps({**self.cmdr_ids, cmdr: cmdr_id}))
+
+    def ensure_id(self, cmdr: str) -> None:
+        if cmdr not in self.cmdr_ids:
+            self.set_id(cmdr, secrets.token_hex(8))
+
+    def identity(self, cmdr: str) -> Dict[str, str]:
+        """How a report says which commander it's about."""
+        out = {"cmdr_id": self.cmdr_ids[cmdr]}
+        if self.share_name:
+            out["cmdr"] = cmdr
+        return out
 
     def follow_plan(self, answer: Dict[str, Any]) -> None:
         """Copy the flight plan's next system to the clipboard when it changes."""
@@ -179,6 +242,8 @@ class Plugin:
                     self.set_status("no API key")
                     pending.pop(cmdr)
                     continue
+                if not self.share_name:
+                    events = [{k: v for k, v in e.items() if k not in SHIP_NAMES} for e in events]
                 names = ", ".join(sorted({e.get("event", "?") for e in events}))
                 logger.info("eddb2: sending %d event(s) for %s to %s: %s", len(events[-500:]), cmdr, self.url, names)
                 try:
@@ -186,8 +251,12 @@ class Plugin:
                         f"{self.url}/api/v1/edmc/events",
                         # X-Eddb2-Copy: whether the next stop gets copied, so the
                         # flight plan page can say it's in the clipboard already.
-                        headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next else "0"},
-                        json={"cmdr": cmdr, "events": events[-500:]},
+                        # X-Eddb2-EDDN: whether to find this commander's EDDN
+                        # messages; eddb2 uses jumps and dockings for that too,
+                        # so it needs telling when it's off.
+                        headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next else "0",
+                                 "X-Eddb2-EDDN": "1" if self.track_eddn else "0"},
+                        json={**self.identity(cmdr), "events": events[-500:]},
                         timeout=15,
                     )
                     if r.status_code == 401:
@@ -228,7 +297,8 @@ plugin = Plugin()
 
 @guarded(PLUGIN_NAME)
 def plugin_start3(plugin_dir: str) -> str:
-    logger.info("eddb2 plugin %s starting; site %s, API key %s", VERSION, plugin.url, "set" if plugin.key else "not set")
+    logger.info("eddb2 plugin %s starting; site %s, API key %s; sending: %s", VERSION, plugin.url,
+                "set" if plugin.key else "not set", features())
     plugin.thread = threading.Thread(target=plugin.worker, name="eddb2 worker", daemon=True)
     plugin.thread.start()
     return PLUGIN_NAME
@@ -254,7 +324,7 @@ def plugin_prefs(parent: Any, cmdr: str, is_beta: bool) -> Any:
     # including an error here, silently means no tab. So even when the real
     # page fails, return such a frame explaining what went wrong.
     try:
-        return build_prefs(parent)
+        return build_prefs(parent, cmdr)
     except Exception as e:
         logger.exception("eddb2 %s: settings page failed", VERSION)
         frame = widget("Frame", fallback=ttk.Frame)(parent)
@@ -268,14 +338,14 @@ def plugin_prefs(parent: Any, cmdr: str, is_beta: bool) -> Any:
         return frame
 
 
-def build_prefs(parent: Any) -> Any:
+def build_prefs(parent: Any, cmdr: str = "") -> Any:
     frame = widget("Frame", fallback=ttk.Frame)(parent)
     label = widget("Label", fallback=ttk.Label)
     entry = widget("EntryMenu", "Entry", fallback=ttk.Entry)
     frame.columnconfigure(1, weight=1)
     plugin.key_var = tk.StringVar(value=plugin.key)
     plugin.url_var = tk.StringVar(value=plugin.url)
-    label(frame, text="Sends your location and ship to your eddb2 account, and when and where EDMC sent to EDDN.").grid(
+    label(frame, text="Links your commander to your eddb2 account. Choose below what it sends.").grid(
         row=1, column=0, columnspan=2, padx=10, pady=(10, 4), sticky=tk.W)
     label(frame, text="API key").grid(row=2, column=0, padx=10, sticky=tk.W)
     entry(frame, textvariable=plugin.key_var, show="*").grid(row=2, column=1, padx=10, pady=2, sticky=tk.EW)
@@ -283,13 +353,46 @@ def build_prefs(parent: Any) -> Any:
     entry(frame, textvariable=plugin.url_var).grid(row=3, column=1, padx=10, pady=2, sticky=tk.EW)
     label(frame, text=f"Create a key on your account page at {plugin.url}/account").grid(
         row=4, column=0, columnspan=2, padx=10, pady=(4, 2), sticky=tk.W)
-    label(frame, text="Your location is never shared publicly: it stays with your eddb2 account.").grid(
+    label(frame, text="Nothing it sends is shared publicly: it stays with your eddb2 account.").grid(
         row=5, column=0, columnspan=2, padx=10, pady=(2, 4), sticky=tk.W)
+    check = widget("Checkbutton", fallback=ttk.Checkbutton)
+    plugin.feature_vars = {}
+    row = 6
+    for name, on, text in (
+        ("name", plugin.share_name, "Send my commander's name and my ships' names (otherwise eddb2 only gets a random ID)"),
+        ("position", plugin.send_position, "Send my location (system, and station while docked), for the trade tools and flight plans"),
+        ("ship", plugin.send_ship, "Send my ship's outfit (Loadout), for cargo, jump range and landing pad"),
+        ("route", plugin.send_route, "Send the route I plot in the galaxy map (the systems only), for flight plans"),
+        ("eddn", plugin.track_eddn, "[DEBUG ONLY] Find my EDDN messages: let eddb2 match when and where EDMC sent to EDDN (event, time, system, market)"),
+    ):
+        plugin.feature_vars[name] = tk.IntVar(value=1 if on else 0)
+        check(frame, text=text, variable=plugin.feature_vars[name]).grid(
+            row=row, column=0, columnspan=2, padx=10, pady=2, sticky=tk.W)
+        row += 1
     plugin.copy_var = tk.IntVar(value=1 if plugin.copy_next else 0)
-    widget("Checkbutton", fallback=ttk.Checkbutton)(
-        frame, text="While flying a flight plan, copy the next stop's system to the clipboard", variable=plugin.copy_var,
-    ).grid(row=6, column=0, columnspan=2, padx=10, pady=(2, 10), sticky=tk.W)
+    check(
+        frame, text="While flying a flight plan, copy the next stop's system to the clipboard (needs my location)",
+        variable=plugin.copy_var,
+    ).grid(row=row, column=0, columnspan=2, padx=10, pady=2, sticky=tk.W)
+    row += 1
+    plugin.id_var, plugin.id_cmdr = None, cmdr or ""
+    if cmdr:
+        plugin.ensure_id(cmdr)
+        plugin.id_var = tk.StringVar(value=plugin.cmdr_ids.get(cmdr, ""))
+        label(frame, text="Commander ID").grid(row=row, column=0, padx=10, sticky=tk.W)
+        entry(frame, textvariable=plugin.id_var).grid(row=row, column=1, padx=10, pady=2, sticky=tk.EW)
+        row += 1
+        label(frame, text="If you use EDMC on another computer too, copy this ID there so eddb2 sees one commander.").grid(
+            row=row, column=0, columnspan=2, padx=10, pady=(2, 10), sticky=tk.W)
     return frame
+
+
+def features() -> str:
+    """The features turned on, for EDMC's log."""
+    on = [name for name, v in (("commander's name", plugin.share_name),
+                               ("location", plugin.send_position), ("ship", plugin.send_ship), ("route", plugin.send_route),
+                               ("EDDN messages", plugin.track_eddn), ("copy next stop", plugin.copy_next)) if v]
+    return ", ".join(on) or "none"
 
 
 @guarded()
@@ -300,7 +403,22 @@ def prefs_changed(cmdr: str, is_beta: bool) -> None:
         config.set("eddb2_url", plugin.url_var.get().strip())
     if plugin.copy_var is not None:
         config.set("eddb2_nocopy", 0 if plugin.copy_var.get() else 1)
-    logger.info("eddb2: settings saved; site %s, API key %s", plugin.url, "set" if plugin.key else "not set")
+    fv = plugin.feature_vars
+    for name, key in (("position", "eddb2_noposition"), ("ship", "eddb2_noship"), ("route", "eddb2_noroute")):
+        if name in fv:
+            config.set(key, 0 if fv[name].get() else 1)
+    if "name" in fv:
+        config.set("eddb2_share_name", 1 if fv["name"].get() else 0)
+    if plugin.id_var is not None:
+        new = plugin.id_var.get().strip().lower()
+        if new != plugin.cmdr_ids.get(plugin.id_cmdr, ""):
+            if re.fullmatch(r"[0-9a-f]{16}", new):
+                plugin.set_id(plugin.id_cmdr, new)
+            else:
+                logger.warning("eddb2: the commander ID must be 16 hexadecimal digits; keeping the old one")
+    if "eddn" in fv:
+        config.set("eddb2_eddn_tracking", 1 if fv["eddn"].get() else 0)
+    logger.info("eddb2: settings saved; site %s, API key %s; sending: %s", plugin.url, "set" if plugin.key else "not set", features())
     plugin.set_status("ready" if plugin.key else "no API key")
     plugin.sent_position = False
     plugin.sent_ship = False
@@ -316,7 +434,6 @@ def nav_route(entry: Dict[str, Any], state: Dict[str, Any]) -> Dict[str, Any]:
     route = entry.get("Route") or (state.get("NavRoute") or {}).get("Route")
     if not route:
         try:
-            import json
             import pathlib
             folder = config.get_str("journaldir") or getattr(config, "default_journal_dir", "")
             with open(pathlib.Path(folder) / "NavRoute.json", encoding="utf-8") as f:
@@ -332,17 +449,20 @@ def nav_route(entry: Dict[str, Any], state: Dict[str, Any]) -> Dict[str, Any]:
 def journal_entry(cmdr: str, is_beta: bool, system: str, station: str, entry: Dict[str, Any], state: Dict[str, Any]) -> None:
     if is_beta or not cmdr:
         return
+    plugin.ensure_id(cmdr)
     ev = entry.get("event")
     if ev in WHOLE:
-        plugin.queue.put({"cmdr": cmdr, "event": dict(entry)})
-        plugin.sent_ship = True
+        if plugin.send_ship:
+            plugin.queue.put({"cmdr": cmdr, "event": dict(entry)})
+            plugin.sent_ship = True
         return
     if ev in ("NavRoute", "NavRouteClear"):
-        plugin.queue.put({"cmdr": cmdr, "event": nav_route(entry, state)})
+        if plugin.send_route:
+            plugin.queue.put({"cmdr": cmdr, "event": nav_route(entry, state)})
         return
-    if ev in MARKS:
+    if ev in MARKS and plugin.track_eddn:
         plugin.queue.put({"cmdr": cmdr, "event": {k: entry[k] for k in MARK_FIELDS if k in entry}})
-    if not plugin.sent_ship:
+    if not plugin.sent_ship and plugin.send_ship:
         # EDMC was started mid-session, after the game wrote Loadout: send
         # what EDMC knows of the ship (no jump range; eddb2 keeps the last).
         plugin.sent_ship = True
@@ -354,6 +474,8 @@ def journal_entry(cmdr: str, is_beta: bool, system: str, station: str, entry: Di
                 plugin.queue.put({"cmdr": cmdr, "event": dict(ship)})
         except Exception:
             logger.info("eddb2: couldn't read the current ship from EDMC", exc_info=True)
+    if not plugin.send_position:
+        return
     if ev in EVENTS:
         plugin.queue.put({"cmdr": cmdr, "event": {k: entry[k] for k in FIELDS if k in entry}})
         plugin.sent_position = True

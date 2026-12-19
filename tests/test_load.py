@@ -33,7 +33,15 @@ def test_nothing_from_the_beta_or_without_a_commander(load):
     assert drain(load) == []
 
 
-def test_eddn_marks_send_when_and_where_only(load):
+def test_eddn_marks_are_off_by_default(load):
+    load.plugin.sent_ship = load.plugin.sent_position = True
+    assert not load.plugin.track_eddn
+    load.journal_entry("Cmdr", False, "Lave", "", {"event": "Market", "timestamp": "t", "MarketID": 456}, {})
+    assert drain(load) == []
+
+
+def test_eddn_marks_send_when_and_where_only(load, config):
+    config.set("eddb2_eddn_tracking", 1)
     load.plugin.sent_ship = load.plugin.sent_position = True
     entry = {"event": "Market", "timestamp": "t", "StarSystem": "Lave", "MarketID": 456, "Items": [{"Name": "gold"}]}
     load.journal_entry("Cmdr", False, "Lave", "", entry, {})
@@ -133,3 +141,114 @@ def test_errors_in_hooks_are_logged_not_raised(load, caplog):
 
     assert broken() == "fallback"
     assert "boom" in caplog.text
+
+
+def test_other_features_are_on_by_default(load):
+    assert load.plugin.send_position and load.plugin.send_ship and load.plugin.send_route
+
+
+def test_each_feature_can_be_turned_off(load, config, monkeypatch):
+    for key in ("eddb2_noposition", "eddb2_noship", "eddb2_noroute"):
+        config.set(key, 1)
+    monitor = types.ModuleType("monitor")
+    monitor.monitor = types.SimpleNamespace(ship=lambda: {"ShipID": 7, "Ship": "python"})
+    monkeypatch.setitem(sys.modules, "monitor", monitor)
+    load.journal_entry("Cmdr", False, "Lave", "Lave Station", DOCKED, {"SystemAddress": 123})
+    load.journal_entry("Cmdr", False, "Lave", "", {"event": "Loadout", "ShipID": 7}, {})
+    load.journal_entry("Cmdr", False, "Lave", "", {"event": "NavRoute", "timestamp": "t", "Route": []}, {})
+    load.journal_entry("Cmdr", False, "Lave", "", {"event": "Music", "timestamp": "t"}, {"SystemAddress": 123})
+    assert drain(load) == []
+
+
+def test_saving_settings(load, config):
+    class Var:
+        def __init__(self, v):
+            self.v = v
+
+        def get(self):
+            return self.v
+
+    load.plugin.feature_vars = {"position": Var(0), "ship": Var(1), "route": Var(0), "eddn": Var(1)}
+    load.plugin.copy_var = Var(0)
+    load.prefs_changed("Cmdr", False)
+    p = load.plugin
+    assert (p.send_position, p.send_ship, p.send_route, p.track_eddn, p.copy_next) == (False, True, False, True, False)
+    assert load.features() == "ship, EDDN messages"
+
+
+def test_worker_tells_eddb2_whether_to_find_eddn_messages(load, config, monkeypatch):
+    sent = []
+
+    class Session:
+        headers: dict = {}
+
+        def post(self, url, headers, json, timeout):
+            sent.append(headers)
+            load.plugin.queue.put(None)  # stop the worker after this request
+            return types.SimpleNamespace(status_code=200, ok=True, text="{}", json=lambda: {})
+
+    monkeypatch.setattr(load.requests, "Session", Session)
+    monkeypatch.setattr(load.time, "sleep", lambda s: None)
+    config.set("eddb2_apikey", "key")
+    for on in (0, 1):
+        config.set("eddb2_eddn_tracking", on)
+        load.plugin.ensure_id("Cmdr")
+        load.plugin.queue.put({"cmdr": "Cmdr", "event": {"event": "FSDJump", "timestamp": "t"}})
+        load.plugin.worker()
+    assert [h["X-Eddb2-EDDN"] for h in sent] == ["0", "1"]
+
+
+def send(load, monkeypatch, *events, cmdr="Jameson"):
+    """Runs the worker until it has sent the events; returns the request bodies."""
+    sent = []
+
+    class Session:
+        headers: dict = {}
+
+        def post(self, url, headers, json, timeout):
+            sent.append(json)
+            load.plugin.queue.put(None)
+            return types.SimpleNamespace(status_code=200, ok=True, text="{}", json=lambda: {})
+
+    monkeypatch.setattr(load.requests, "Session", Session)
+    monkeypatch.setattr(load.time, "sleep", lambda s: None)
+    for e in events:
+        load.plugin.queue.put({"cmdr": cmdr, "event": e})
+    load.plugin.worker()
+    while not load.plugin.ui.empty():
+        load.plugin.ui.get_nowait()()
+    return sent
+
+
+LOADOUT = {"event": "Loadout", "Ship": "python", "ShipID": 7, "ShipName": "Jameson's Pride", "ShipIdent": "JAM-01"}
+
+
+def test_a_random_id_is_sent_instead_of_the_name(load, config, monkeypatch):
+    config.set("eddb2_apikey", "key")
+    load.journal_entry("Jameson", False, "Lave", "", LOADOUT, {})
+    (event,) = [i["event"] for i in drain(load)]
+    (body,) = send(load, monkeypatch, event)
+    assert re.fullmatch(r"[0-9a-f]{16}", body["cmdr_id"])
+    assert body["events"] == [{"event": "Loadout", "Ship": "python", "ShipID": 7}]
+    assert set(body) == {"cmdr_id", "events"}
+    assert "Jameson" not in repr(body)
+    assert send(load, monkeypatch, DOCKED)[0]["cmdr_id"] == body["cmdr_id"]  # the ID stays the same
+    load.plugin.ensure_id("Other")
+    assert load.plugin.identity("Other") != load.plugin.identity("Jameson")
+
+
+def test_sharing_the_name(load, config, monkeypatch):
+    config.set("eddb2_apikey", "key")
+    config.set("eddb2_share_name", 1)
+    load.plugin.ensure_id("Jameson")
+    (body,) = send(load, monkeypatch, LOADOUT)
+    assert body["cmdr"] == "Jameson" and body["events"] == [LOADOUT]
+
+
+def test_setting_the_id(load, config):
+    load.plugin.ensure_id("Jameson")
+    load.plugin.id_cmdr = "Jameson"
+    for typed in (" 0123456789ABCDEF ", "my name", ""):  # only the first is an ID
+        load.plugin.id_var = types.SimpleNamespace(get=lambda typed=typed: typed)
+        load.prefs_changed("Jameson", False)
+        assert load.plugin.identity("Jameson") == {"cmdr_id": "0123456789abcdef"}
