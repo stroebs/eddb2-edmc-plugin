@@ -13,9 +13,7 @@ version in `eddb2/load.py` as the GitHub release notes.
   tells eddb2 not to match your jumps and dockings to EDDN messages either,
   and eddb2 drops any it hadn't matched yet.
 - Your commander's name and your ships' names are no longer sent, unless you
-  turn that on. eddb2 gets a random ID for each commander instead. After
-  updating, the plugin asks in EDMC's window whether to keep the ships and
-  history eddb2 has under your name, and sends nothing until you answer.
+  turn that on. eddb2 gets a random ID for each commander instead.
 - EDMC's log lists what the plugin sends when it starts and when you save the
   settings.
 

@@ -67,14 +67,6 @@ In **File > Settings > eddb2**:
 - **Commander ID:** the random ID sent instead of the name. If you use EDMC on
   another computer too, copy it there, so eddb2 sees one commander.
 
-### Updating from 1.1.1 or earlier
-
-Those versions sent your commander's name. After updating, the plugin asks in
-EDMC's main window whether to keep the ships and history eddb2 has under it,
-and sends nothing until you answer. **Keep them** sends the name one last time,
-so eddb2 can replace it with the random ID. **Start fresh** never sends it;
-unlink the old commander on your account page to delete what's there.
-
 ## Development
 
 The plugin is one file, [`eddb2/load.py`](eddb2/load.py). It runs inside EDMC,

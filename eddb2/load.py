@@ -101,9 +101,6 @@ class Plugin:
         self.feature_vars: Dict[str, tk.IntVar] = {}
         self.id_var: Optional[tk.StringVar] = None
         self.id_cmdr = ""  # the commander the settings page shows the ID of
-        self.question: Optional[tk.Frame] = None  # see ask_about_name
-        self.asking = ""  # the commander it's asking about
-        self.wake = threading.Event()  # ends the worker's wait before it tries again
         self.last_next: Optional[tuple] = None  # the flight plan's next stop, as last copied
         # Work for EDMC's window, from the worker thread: Tk may only be used
         # from the thread running its main loop, so that thread takes these
@@ -147,68 +144,29 @@ class Plugin:
         return bool(config.get_int("eddb2_share_name"))
 
     # The random ID sent for each commander instead of the name, kept in EDMC's
-    # settings: {name: {"id": 16 hex digits, "replace": true until eddb2 has
-    # been sent the name it stored before, to replace it with the ID}}.
-    # Settings are only written from EDMC's window thread.
+    # settings as {name: 16 hex digits}. Settings are only written from EDMC's
+    # window thread.
     @property
-    def cmdrs(self) -> Dict[str, Dict[str, Any]]:
+    def cmdr_ids(self) -> Dict[str, str]:
         try:
-            v = json.loads(config.get_str("eddb2_cmdrs") or "{}")
+            v = json.loads(config.get_str("eddb2_cmdr_ids") or "{}")
         except ValueError:
             v = {}
         return v if isinstance(v, dict) else {}
 
-    def set_cmdr(self, cmdr: str, cmdr_id: str, replace: bool = False) -> None:
-        v = self.cmdrs
-        v[cmdr] = {"id": cmdr_id, "replace": replace}
-        config.set("eddb2_cmdrs", json.dumps(v))
+    def set_id(self, cmdr: str, cmdr_id: str) -> None:
+        config.set("eddb2_cmdr_ids", json.dumps({**self.cmdr_ids, cmdr: cmdr_id}))
 
-    def ensure_id(self, cmdr: str) -> bool:
-        """Make the commander's ID if they have none. False while the user has
-        yet to say whether eddb2 should keep what it has under the name."""
-        if cmdr in self.cmdrs:
-            return True
-        if config.get_int("eddb2_had_names") and not self.share_name:
-            return False
-        self.set_cmdr(cmdr, secrets.token_hex(8))
-        return True
+    def ensure_id(self, cmdr: str) -> None:
+        if cmdr not in self.cmdr_ids:
+            self.set_id(cmdr, secrets.token_hex(8))
 
-    def ask_about_name(self, cmdr: str) -> None:
-        """After updating from a version that sent the name: ask, in EDMC's
-        window, before sending anything more for this commander."""
-        if self.question is not None and not self.asking:
-            self.asking = cmdr
-            self.question.grid()
-            self.set_status("waiting for your answer")
-            logger.info("eddb2: asking whether to keep what eddb2 has under your commander's name; holding events until then")
-
-    def answer(self, keep: bool) -> None:
-        cmdr, self.asking = self.asking, ""
-        if self.question is not None:
-            self.question.grid_remove()
-        if cmdr and cmdr not in self.cmdrs:
-            self.set_cmdr(cmdr, secrets.token_hex(8), replace=keep)
-            logger.info("eddb2: %s", "sending the name once more, to be replaced by a random ID" if keep else "starting fresh under a random ID")
-        self.set_status("ready")
-        self.wake.set()
-
-    def identity(self, cmdr: str) -> Optional[Dict[str, str]]:
-        """How a report says which commander it's about, or None while the
-        user has yet to answer (see ensure_id)."""
-        known = self.cmdrs.get(cmdr)
-        if not known:
-            return None
-        out = {"cmdr_id": known["id"]}
+    def identity(self, cmdr: str) -> Dict[str, str]:
+        """How a report says which commander it's about."""
+        out = {"cmdr_id": self.cmdr_ids[cmdr]}
         if self.share_name:
             out["cmdr"] = cmdr
-        elif known.get("replace"):
-            out["replaces"] = cmdr
         return out
-
-    def replaced(self, cmdr: str, cmdr_id: str) -> None:
-        """eddb2 has replaced the name: never send it again."""
-        if self.cmdrs.get(cmdr, {}).get("id") == cmdr_id:
-            self.set_cmdr(cmdr, cmdr_id)
 
     def follow_plan(self, answer: Dict[str, Any]) -> None:
         """Copy the flight plan's next system to the clipboard when it changes."""
@@ -284,9 +242,6 @@ class Plugin:
                     self.set_status("no API key")
                     pending.pop(cmdr)
                     continue
-                who = self.identity(cmdr)
-                if who is None:
-                    continue  # held until the user answers
                 if not self.share_name:
                     events = [{k: v for k, v in e.items() if k not in SHIP_NAMES} for e in events]
                 names = ", ".join(sorted({e.get("event", "?") for e in events}))
@@ -301,7 +256,7 @@ class Plugin:
                         # so it needs telling when it's off.
                         headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next else "0",
                                  "X-Eddb2-EDDN": "1" if self.track_eddn else "0"},
-                        json={**who, "events": events[-500:]},
+                        json={**self.identity(cmdr), "events": events[-500:]},
                         timeout=15,
                     )
                     if r.status_code == 401:
@@ -310,8 +265,6 @@ class Plugin:
                         pending.pop(cmdr)
                     elif r.ok:
                         logger.info("eddb2: sent, %s", r.text[:200])
-                        if "replaces" in who:
-                            self.ui.put(functools.partial(self.replaced, cmdr, who["cmdr_id"]))
                         last = events[-1]
                         where = {"Docked": last.get("StationName"), "Loadout": last.get("ShipName") or last.get("Ship")}.get(
                             last.get("event"), last.get("StarSystem"))
@@ -332,8 +285,7 @@ class Plugin:
                     self.set_status("error, see EDMC's log")
                     pending.pop(cmdr, None)
             if pending:
-                self.wake.wait(30)
-                self.wake.clear()
+                time.sleep(30)
                 for cmdr, events in pending.items():  # requeue for the next attempt
                     for ev in events[-500:]:
                         self.queue.put({"cmdr": cmdr, "event": ev})
@@ -345,11 +297,6 @@ plugin = Plugin()
 
 @guarded(PLUGIN_NAME)
 def plugin_start3(plugin_dir: str) -> str:
-    if not config.get_int("eddb2_started"):
-        # The first run of a version that can leave the name out. With a key
-        # already set, an earlier version has been sending it.
-        config.set("eddb2_had_names", 1 if plugin.key else 0)
-        config.set("eddb2_started", 1)
     logger.info("eddb2 plugin %s starting; site %s, API key %s; sending: %s", VERSION, plugin.url,
                 "set" if plugin.key else "not set", features())
     plugin.thread = threading.Thread(target=plugin.worker, name="eddb2 worker", daemon=True)
@@ -368,16 +315,6 @@ def plugin_app(parent: tk.Frame) -> tk.Frame:
     tk.Label(frame, text="eddb2:").grid(row=0, column=0, sticky=tk.W)
     plugin.status = tk.Label(frame, text="ready" if plugin.key else "no API key", anchor=tk.W)
     plugin.status.grid(row=0, column=1, sticky=tk.W)
-    question = tk.Frame(frame)
-    tk.Label(question, justify=tk.LEFT, anchor=tk.W, wraplength=260, text=(
-        "eddb2 no longer needs your commander's name. Keep your ships and history? "
-        "The name is then sent one last time, so eddb2 can replace it with a random ID."
-    )).grid(row=0, column=0, columnspan=2, sticky=tk.W)
-    tk.Button(question, text="Keep them", command=lambda: plugin.answer(True)).grid(row=1, column=0, sticky=tk.W)
-    tk.Button(question, text="Start fresh", command=lambda: plugin.answer(False)).grid(row=1, column=1, sticky=tk.W)
-    question.grid(row=1, column=0, columnspan=2, sticky=tk.W)
-    question.grid_remove()  # until there's something to ask
-    plugin.question = question
     plugin.status.after(200, plugin.poll_ui)
     return frame
 
@@ -440,7 +377,8 @@ def build_prefs(parent: Any, cmdr: str = "") -> Any:
     row += 1
     plugin.id_var, plugin.id_cmdr = None, cmdr or ""
     if cmdr:
-        plugin.id_var = tk.StringVar(value=plugin.cmdrs.get(cmdr, {}).get("id", ""))
+        plugin.ensure_id(cmdr)
+        plugin.id_var = tk.StringVar(value=plugin.cmdr_ids.get(cmdr, ""))
         label(frame, text="Commander ID").grid(row=row, column=0, padx=10, sticky=tk.W)
         entry(frame, textvariable=plugin.id_var).grid(row=row, column=1, padx=10, pady=2, sticky=tk.EW)
         row += 1
@@ -473,13 +411,11 @@ def prefs_changed(cmdr: str, is_beta: bool) -> None:
         config.set("eddb2_share_name", 1 if fv["name"].get() else 0)
     if plugin.id_var is not None:
         new = plugin.id_var.get().strip().lower()
-        if new != plugin.cmdrs.get(plugin.id_cmdr, {}).get("id", ""):
+        if new != plugin.cmdr_ids.get(plugin.id_cmdr, ""):
             if re.fullmatch(r"[0-9a-f]{16}", new):
-                plugin.set_cmdr(plugin.id_cmdr, new)
+                plugin.set_id(plugin.id_cmdr, new)
             else:
                 logger.warning("eddb2: the commander ID must be 16 hexadecimal digits; keeping the old one")
-    if plugin.asking and (plugin.asking in plugin.cmdrs or plugin.ensure_id(plugin.asking)):
-        plugin.answer(False)  # settled by the settings instead
     if "eddn" in fv:
         config.set("eddb2_eddn_tracking", 1 if fv["eddn"].get() else 0)
     logger.info("eddb2: settings saved; site %s, API key %s; sending: %s", plugin.url, "set" if plugin.key else "not set", features())
@@ -513,8 +449,7 @@ def nav_route(entry: Dict[str, Any], state: Dict[str, Any]) -> Dict[str, Any]:
 def journal_entry(cmdr: str, is_beta: bool, system: str, station: str, entry: Dict[str, Any], state: Dict[str, Any]) -> None:
     if is_beta or not cmdr:
         return
-    if plugin.key and not plugin.ensure_id(cmdr):
-        plugin.ask_about_name(cmdr)
+    plugin.ensure_id(cmdr)
     ev = entry.get("event")
     if ev in WHOLE:
         if plugin.send_ship:

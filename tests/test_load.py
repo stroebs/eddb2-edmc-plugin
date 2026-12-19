@@ -224,9 +224,6 @@ LOADOUT = {"event": "Loadout", "Ship": "python", "ShipID": 7, "ShipName": "James
 
 
 def test_a_random_id_is_sent_instead_of_the_name(load, config, monkeypatch):
-    load.plugin_start3("")  # a new install: no key yet
-    load.plugin.queue.put(None)
-    load.plugin.thread.join(5)
     config.set("eddb2_apikey", "key")
     load.journal_entry("Jameson", False, "Lave", "", LOADOUT, {})
     (event,) = [i["event"] for i in drain(load)]
@@ -242,61 +239,16 @@ def test_a_random_id_is_sent_instead_of_the_name(load, config, monkeypatch):
 
 def test_sharing_the_name(load, config, monkeypatch):
     config.set("eddb2_apikey", "key")
-    config.set("eddb2_had_names", 1)
     config.set("eddb2_share_name", 1)
-    assert load.plugin.ensure_id("Jameson")  # nothing to ask
+    load.plugin.ensure_id("Jameson")
     (body,) = send(load, monkeypatch, LOADOUT)
     assert body["cmdr"] == "Jameson" and body["events"] == [LOADOUT]
 
 
-def updated(load, config):
-    """An install with a key from before 1.2.0, and its window."""
-    config.set("eddb2_apikey", "key")
-    load.plugin_start3("")
-    load.plugin.queue.put(None)
-    load.plugin.thread.join(5)
-    shown = []
-    load.plugin.question = types.SimpleNamespace(grid=lambda: shown.append(True), grid_remove=lambda: shown.append(False))
-    load.plugin.sent_ship = True
-    load.journal_entry("Jameson", False, "Lave", "", DOCKED, {})
-    return shown
-
-
-def test_after_updating_nothing_is_sent_until_answered(load, config, monkeypatch):
-    shown = updated(load, config)
-    assert shown == [True] and load.plugin.identity("Jameson") is None
-    # The worker holds the event, then sends it once there's an answer.
-    waits = []
-
-    def wait(timeout):
-        waits.append(timeout)
-        load.plugin.answer(True)
-
-    monkeypatch.setattr(load.plugin.wake, "wait", wait)
-    (event,) = [i["event"] for i in drain(load)]
-    (body,) = send(load, monkeypatch, event)
-    assert waits == [30] and shown == [True, False]
-    assert body["replaces"] == "Jameson" and "cmdr" not in body and len(body["events"]) == 1
-    # Only once.
-    (body,) = send(load, monkeypatch, DOCKED)
-    assert set(body) == {"cmdr_id", "events"}
-
-
-def test_starting_fresh_never_sends_the_name(load, config, monkeypatch):
-    updated(load, config)
-    drain(load)
-    load.plugin.answer(False)
-    (body,) = send(load, monkeypatch, DOCKED)
-    assert set(body) == {"cmdr_id", "events"}
-
-
-def test_setting_the_id_answers_the_question(load, config):
-    shown = updated(load, config)
+def test_setting_the_id(load, config):
+    load.plugin.ensure_id("Jameson")
     load.plugin.id_cmdr = "Jameson"
-    load.plugin.id_var = types.SimpleNamespace(get=lambda: " 0123456789ABCDEF ")
-    load.prefs_changed("Jameson", False)
-    assert load.plugin.identity("Jameson") == {"cmdr_id": "0123456789abcdef"}
-    assert shown == [True, False]
-    load.plugin.id_var = types.SimpleNamespace(get=lambda: "my name")
-    load.prefs_changed("Jameson", False)
-    assert load.plugin.identity("Jameson") == {"cmdr_id": "0123456789abcdef"}
+    for typed in (" 0123456789ABCDEF ", "my name", ""):  # only the first is an ID
+        load.plugin.id_var = types.SimpleNamespace(get=lambda typed=typed: typed)
+        load.prefs_changed("Jameson", False)
+        assert load.plugin.identity("Jameson") == {"cmdr_id": "0123456789abcdef"}
