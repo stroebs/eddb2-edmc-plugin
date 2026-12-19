@@ -3,6 +3,16 @@
 Each release's notes. The release workflow publishes the section for the
 version in `eddb2/load.py` as the GitHub release notes.
 
+## 1.2.0 - 2026-12-19
+
+- Each feature has its own setting in **File > Settings > eddb2**: your
+  location, your ship, your plotted route, finding your EDDN messages, and
+  copying the next flight plan stop.
+- Finding your EDDN messages is now off by default, including after updating:
+  tick **Find my EDDN messages** to keep using it.
+- EDMC's log lists what the plugin sends when it starts and when you save the
+  settings.
+
 ## 1.1.1 - 2026-12-16
 
 First release on GitHub; the plugin itself is unchanged from 1.1.1 as served
