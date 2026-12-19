@@ -10,8 +10,9 @@ Each feature has its own setting (File > Settings > eddb2):
 - Your plotted route (on by default): the systems of NavRoute only.
 - Your EDDN messages (off by default): for the events EDMC also sends to EDDN
   (scans, market, outfitting and shipyard visits, docking permission, ...)
-  just the event's name, time, system and market, which eddb2 uses to find
-  your own messages in its EDDN log.
+  just the event's name, time, system and market, which eddb2 uses, with your
+  jumps and dockings, to find your own messages in its EDDN log. When it's off,
+  eddb2 is told not to match anything.
 - While you fly a flight plan (on by default): the next stop's system is
   copied to the clipboard each time you reach a stop, ready to paste into the
   galaxy map (the browser can't while the game has focus). Needs your location.
@@ -209,7 +210,11 @@ class Plugin:
                         f"{self.url}/api/v1/edmc/events",
                         # X-Eddb2-Copy: whether the next stop gets copied, so the
                         # flight plan page can say it's in the clipboard already.
-                        headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next else "0"},
+                        # X-Eddb2-EDDN: whether to find this commander's EDDN
+                        # messages; eddb2 uses jumps and dockings for that too,
+                        # so it needs telling when it's off.
+                        headers={"Authorization": f"Bearer {self.key}", "X-Eddb2-Copy": "1" if self.copy_next else "0",
+                                 "X-Eddb2-EDDN": "1" if self.track_eddn else "0"},
                         json={"cmdr": cmdr, "events": events[-500:]},
                         timeout=15,
                     )
@@ -316,7 +321,7 @@ def build_prefs(parent: Any) -> Any:
         ("position", plugin.send_position, "Send my location (system, and station while docked), for the trade tools and flight plans"),
         ("ship", plugin.send_ship, "Send my ship's outfit (Loadout), for cargo, jump range and landing pad"),
         ("route", plugin.send_route, "Send the route I plot in the galaxy map (the systems only), for flight plans"),
-        ("eddn", plugin.track_eddn, "Find my EDDN messages: send when and where EDMC sent to EDDN (event, time, system, market)"),
+        ("eddn", plugin.track_eddn, "Find my EDDN messages: let eddb2 match when and where EDMC sent to EDDN (event, time, system, market)"),
     ):
         plugin.feature_vars[name] = tk.IntVar(value=1 if on else 0)
         check(frame, text=text, variable=plugin.feature_vars[name]).grid(

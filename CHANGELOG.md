@@ -9,7 +9,9 @@ version in `eddb2/load.py` as the GitHub release notes.
   location, your ship, your plotted route, finding your EDDN messages, and
   copying the next flight plan stop.
 - Finding your EDDN messages is now off by default, including after updating:
-  tick **Find my EDDN messages** to keep using it.
+  tick **Find my EDDN messages** to keep using it. While it's off the plugin
+  tells eddb2 not to match your jumps and dockings to EDDN messages either,
+  and eddb2 drops any it hadn't matched yet.
 - EDMC's log lists what the plugin sends when it starts and when you save the
   settings.
 

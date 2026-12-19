@@ -174,3 +174,24 @@ def test_saving_settings(load, config):
     p = load.plugin
     assert (p.send_position, p.send_ship, p.send_route, p.track_eddn, p.copy_next) == (False, True, False, True, False)
     assert load.features() == "ship, EDDN messages"
+
+
+def test_worker_tells_eddb2_whether_to_find_eddn_messages(load, config, monkeypatch):
+    sent = []
+
+    class Session:
+        headers: dict = {}
+
+        def post(self, url, headers, json, timeout):
+            sent.append(headers)
+            load.plugin.queue.put(None)  # stop the worker after this request
+            return types.SimpleNamespace(status_code=200, ok=True, text="{}", json=lambda: {})
+
+    monkeypatch.setattr(load.requests, "Session", Session)
+    monkeypatch.setattr(load.time, "sleep", lambda s: None)
+    config.set("eddb2_apikey", "key")
+    for on in (0, 1):
+        config.set("eddb2_eddn_tracking", on)
+        load.plugin.queue.put({"cmdr": "Cmdr", "event": {"event": "FSDJump", "timestamp": "t"}})
+        load.plugin.worker()
+    assert [h["X-Eddb2-EDDN"] for h in sent] == ["0", "1"]

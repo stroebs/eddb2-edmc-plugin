@@ -49,7 +49,10 @@ In **File > Settings > eddb2**:
 - **Send my location**, **Send my ship's outfit**, **Send the route I plot**:
   on by default; untick any of them to stop sending it.
 - **Find my EDDN messages:** off by default. Tick it to send when and where
-  EDMC sent to EDDN, so your account's "Your EDDN messages" can find them.
+  EDMC sent to EDDN, so your account's "Your EDDN messages" can find them
+  (eddb2 also uses your jumps and dockings for that). While it's off, the
+  plugin tells eddb2 not to match anything, and eddb2 drops whatever it
+  hadn't matched yet.
 - **Copy the next stop's system:** while you fly a flight plan, the plugin
   copies the next stop's system to the clipboard as you reach each stop,
   ready to paste into the galaxy map. It needs your location. Untick it to
