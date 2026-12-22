@@ -59,7 +59,7 @@ def copy(load, text):
 
 
 def test_copies_and_tells_the_site(load, window):
-    assert copy(load, "Shinrarta Dezhra") == [("https://x/api/v1/edmc/copied", {"id": "1", "ok": True})]
+    assert copy(load, "Shinrarta Dezhra") == [("https://x/api/v1/plugin/copied", {"id": "1", "ok": True})]
     assert window.clip == "Shinrarta Dezhra"
 
 
@@ -159,7 +159,7 @@ def test_the_clipboard_is_never_read(load):
 
 def test_a_copy_answers_only_yes_or_no(load, window):
     window.clip = "private"
-    assert copy(load, "a\nb") == [("https://x/api/v1/edmc/copied", {"id": "1", "ok": False})]
+    assert copy(load, "a\nb") == [("https://x/api/v1/plugin/copied", {"id": "1", "ok": False})]
     assert window.clip == "private"
 
 
