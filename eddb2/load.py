@@ -503,8 +503,12 @@ class Plugin:
                         self.set_status(f"sent{': ' + where if where else ''}")
                         pending.pop(cmdr)
                         try:
+                            answer = r.json()
+                            if isinstance(answer, dict) and answer.get("used") is False:
+                                self.set_status("not used: another program\nis your data source")
+                                continue
                             # Every address on the way, if the site redirected.
-                            self.follow_plan(r.json(), all(trusted(x.url) for x in [*r.history, r]))
+                            self.follow_plan(answer, all(trusted(x.url) for x in [*r.history, r]))
                         except ValueError:
                             pass
                     elif r.status_code < 500 and r.status_code != 429:  # sending it again gives the same answer

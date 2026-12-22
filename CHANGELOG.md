@@ -6,6 +6,7 @@ version in `eddb2/load.py` as the GitHub release notes.
 ## 1.3.1 - 2026-12-22
 
 - Uses eddb2's stable plugin API (`/api/v1/plugin/*`).
+- Says so in EDMC's window when your eddb2 account takes its data from another program.
 - Events eddb2 refuses are dropped instead of sent again every 30 seconds.
 
 ## 1.3.0 - 2026-12-19

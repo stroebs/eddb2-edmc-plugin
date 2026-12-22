@@ -161,3 +161,18 @@ def test_the_message_opens_the_release_page(load, monkeypatch):
     load.plugin.outdated = True
     load.open_update()
     assert opened == ["https://github.com/stroebs/eddb2-edmc-plugin/releases/latest"]
+
+
+@pytest.mark.parametrize("answer, text", [({"used": False}, "not used"), ({"used": True}, "sent: Lave"), ({"ok": True}, "sent: Lave")])
+def test_says_when_reports_are_not_used(load, site, window, monkeypatch, answer, text):  # noqa: F811
+    monkeypatch.setattr(load.time, "sleep", lambda _: None)
+    site.other = (200, answer)
+    jump(load)
+    t = threading.Thread(target=load.plugin.worker)
+    t.start()
+    while not site.asked:
+        threading.Event().wait(0.01)
+    load.plugin.queue.put(None)
+    t.join(5)
+    settle(load)
+    assert window.text.startswith(text)
