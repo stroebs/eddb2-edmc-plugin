@@ -3,6 +3,11 @@
 Each release's notes. The release workflow publishes the section for the
 version in `eddb2/load.py` as the GitHub release notes.
 
+## 1.3.1 - 2026-12-22
+
+- Uses eddb2's stable plugin API (`/api/v1/plugin/*`).
+- Events eddb2 refuses are dropped instead of sent again every 30 seconds.
+
 ## 1.3.0 - 2026-12-19
 
 - eddb2 can show whether EDMC is connected: the plugin stays connected to the

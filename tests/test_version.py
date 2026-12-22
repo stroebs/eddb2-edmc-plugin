@@ -48,7 +48,7 @@ def jump(load):
 
 def test_supported(load, site, window):  # noqa: F811
     assert load.plugin.check_version()
-    assert site.asked == [("/api/v1/edmc/plugin/check", f"eddb2-edmc/{load.VERSION}", None)]  # without the key
+    assert site.asked == [("/api/v1/plugin/check", f"eddb2-edmc/{load.VERSION}", None)]  # without the key
     jump(load)
     assert drain(load)
 
@@ -117,6 +117,29 @@ def test_refused_events(load, site, monkeypatch):
     assert len(site.asked) == 1  # it didn't try again
 
 
+@pytest.mark.parametrize("status, again", [(400, False), (403, False), (429, True), (500, True)])
+def test_events_sent_again(load, site, monkeypatch, status, again):
+    site.other = (status, {"error": "no"})
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if seconds == 30:  # it's about to put them back in the queue
+            load.plugin.queue.put(None)
+
+    monkeypatch.setattr(load.time, "sleep", sleep)
+    jump(load)
+    t = threading.Thread(target=load.plugin.worker)
+    t.start()
+    if not again:
+        while not site.asked:
+            threading.Event().wait(0.01)
+        load.plugin.queue.put(None)
+    t.join(5)
+    assert not t.is_alive()
+    assert (30 in waits) is again
+
+
 def test_the_link_does_not_connect(load, site):
     site.check = (200, {"supported": False})
     t = threading.Thread(target=load.plugin.link)
@@ -127,7 +150,7 @@ def test_the_link_does_not_connect(load, site):
     load.plugin.link_changed.set()
     t.join(5)
     assert not t.is_alive()
-    assert [p for p, _, _ in site.asked] == ["/api/v1/edmc/plugin/check"]
+    assert [p for p, _, _ in site.asked] == ["/api/v1/plugin/check"]
 
 
 def test_the_message_opens_the_release_page(load, monkeypatch):

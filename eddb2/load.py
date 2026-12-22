@@ -53,7 +53,7 @@ import requests
 from config import appname, config  # type: ignore  # provided by EDMC
 
 PLUGIN_NAME = "eddb2"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 DEFAULT_URL = "https://eddb2.io"
 RELEASES = "https://github.com/stroebs/eddb2-edmc-plugin/releases/latest"
 OUTDATED = f"plugin {VERSION} no longer works:\nclick here to update"  # in EDMC's window
@@ -282,7 +282,7 @@ class Plugin:
         """Asks the site whether this version is supported. Without an answer
         it stays as it was: the site refuses unsupported versions anyway."""
         try:
-            r = requests.get(f"{self.url}/api/v1/edmc/plugin/check", headers={"User-Agent": f"eddb2-edmc/{VERSION}"}, timeout=10)
+            r = requests.get(f"{self.url}/api/v1/plugin/check", headers={"User-Agent": f"eddb2-edmc/{VERSION}"}, timeout=10)
             if r.status_code == 200:
                 answer = r.json()
                 if isinstance(answer, dict) and isinstance(answer.get("supported"), bool):
@@ -337,7 +337,7 @@ class Plugin:
         with requests.Session() as session:
             session.headers.update({"User-Agent": f"eddb2-edmc/{VERSION}", "Authorization": f"Bearer {key}"})
             with session.get(
-                f"{url}/api/v1/edmc/live",
+                f"{url}/api/v1/plugin/live",
                 # Uncompressed, so nothing on the way holds events back to compress them.
                 headers={"Accept": "text/event-stream", "Accept-Encoding": "identity",
                          "X-Eddb2-Clipboard": "1" if self.take_copies and trusted(url) else "0"},
@@ -398,7 +398,7 @@ class Plugin:
             self.copied_at.append(now)
             ok = self.copy_and_wait(text)
         try:
-            session.post(f"{url}/api/v1/edmc/copied", json={"id": copy_id, "ok": ok}, timeout=5)
+            session.post(f"{url}/api/v1/plugin/copied", json={"id": copy_id, "ok": ok}, timeout=5)
         except requests.RequestException as e:
             logger.info("eddb2: couldn't tell the site about the copy: %s", e)
 
@@ -475,7 +475,7 @@ class Plugin:
                 logger.info("eddb2: sending %d event(s) for %s to %s: %s", len(events[-500:]), cmdr, self.url, names)
                 try:
                     r = session.post(
-                        f"{self.url}/api/v1/edmc/events",
+                        f"{self.url}/api/v1/plugin/events",
                         # X-Eddb2-Copy: whether the next stop gets copied, so the
                         # flight plan page can say it's in the clipboard already.
                         # X-Eddb2-EDDN: whether to find this commander's EDDN
@@ -507,6 +507,10 @@ class Plugin:
                             self.follow_plan(r.json(), all(trusted(x.url) for x in [*r.history, r]))
                         except ValueError:
                             pass
+                    elif r.status_code < 500 and r.status_code != 429:  # sending it again gives the same answer
+                        logger.warning("eddb2: the site refused %d event(s) (%d), dropping them: %s", len(events), r.status_code, r.text[:200])
+                        self.set_status(f"error {r.status_code}, see EDMC's log")
+                        pending.pop(cmdr)
                     else:
                         logger.warning("eddb2: the site answered %d, will retry in 30 s: %s", r.status_code, r.text[:200])
                         self.set_status(f"error {r.status_code}, will retry")
